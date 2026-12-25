@@ -1,0 +1,8 @@
+.DS_Store
+*.zip
+*.log
+*.tar
+*.json
+!FastOffice/mod.json
+node_modules/
+SaveData/

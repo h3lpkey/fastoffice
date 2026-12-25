@@ -1,0 +1,28 @@
+Fast Office — Performance Mod
+
+Running a company with hundreds of employees? Fast Office reduces the work the game does when you switch floors, update desk labels and run the simulation at high speed.
+
+When a floor loads, the game can repaint the whole label layer for each employee. Fast Office places the desks first and paints the layer once. It also speeds up employee calculations and keeps only the latest pending update for each desk.
+
+[h2]Without mod / With mod[/h2]
+One save with 303 seated employees on an Apple M1 Mac.
+
+[list]
+[*]Employee speed calculation — 2.292 ms / 0.470 ms
+[*]Employee statistics — 0.398 ms / 0.256 ms
+[*]Draw order for 144 objects — 44.25 ms / 3.14 ms
+[*]Label layer redraws on a floor with 125 employees — 251 / 1
+[/list]
+
+These are median times for individual operations in a local replay. Redraws were counted with a simulated display. Actual floor loading times and FPS vary by save and hardware.
+
+[h2]Getting started[/h2]
+Subscribe, enable Fast Office under Mods, then restart the game. If you installed it manually, remove the manual copy first. Back up your save before trying the mod.
+
+[b]F8[/b] — Show the performance panel
+[b]F9[/b] — Toggle optimizations and reset measurements
+[b]Shift + F8[/b] — Save a local report while the panel is open
+
+Tested on macOS with Startup Company 1.24. Keeps the existing save format. Other mods that change the same game functions may conflict.
+
+[url=https://github.com/h3lpkey/fastoffice]Source code and benchmark details[/url]
