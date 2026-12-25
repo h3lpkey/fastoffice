@@ -1,7 +1,8 @@
 "use strict";
 // Aggregate synchronous calls between successive animation callbacks. Timings
 // are inclusive; nested calls must not be added to their parents.
-module.exports = function trace(now) {
+module.exports = function trace(now, heap) {
+  let lastHeap;
   let origin, last, windowOps, floors, active, stalls, counts;
   const round = (n) => Math.round(n * 100) / 100;
   function gap() {
@@ -66,6 +67,7 @@ module.exports = function trace(now) {
   }
   function frame(backlog) {
     const end = now();
+    const bytes = heap && heap();
     if (last !== null) {
       counts.frames++;
       const elapsed = end - last;
@@ -75,12 +77,17 @@ module.exports = function trace(now) {
           atMs: round(last - origin),
           gapMs: round(elapsed),
           backlog,
+          heapDeltaBytes:
+            Number.isFinite(bytes) && Number.isFinite(lastHeap)
+              ? bytes - lastHeap
+              : null,
           operations: finish(windowOps),
         });
         stalls.sort((a, b) => b.gapMs - a.gapMs);
         if (stalls.length > 30) stalls.pop();
       }
     }
+    lastHeap = bytes;
     last = end;
     windowOps = Object.create(null);
   }

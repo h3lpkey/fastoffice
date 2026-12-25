@@ -7,5 +7,5 @@ if [ ! -d "$mods" ] || [ ! -f "$mods/../dest/game.min.js" ]; then
   exit 1
 fi
 mkdir "$mods/FastOffice"
-cp FastOffice/{start.js,trace.js,office.js,simulation.js,layout.js,core.js,mod.json,thumbnail.png} "$mods/FastOffice/"
+cp FastOffice/{start.js,locale.js,graphics.js,support.js,trace.js,office.js,simulation.js,layout.js,core.js,mod.json,thumbnail.png} "$mods/FastOffice/"
 echo "Installed. Enable Fast Office under Mods, restart the game, then load a save."

@@ -109,7 +109,7 @@ vm.runInContext(
   "let Game=game; const Helpers=helpers, Configuration={VERSION:1,SUBVERSION:24}",
   page
 );
-let key, raf;
+let key, raf, profiler;
 global.window = {
   eval: (src) => vm.runInContext(src, page),
   addEventListener: (_, fn) => {
@@ -123,16 +123,46 @@ global.window = {
   performance: { now: () => clock },
 };
 global.document = {
-  body: { appendChild() {} },
-  createElement: () => ({ style: {}, remove() {} }),
+  body: {
+    appendChild(node) {
+      profiler = node;
+    },
+  },
+  createElement: () => ({
+    style: {},
+    children: [],
+    appendChild(child) {
+      this.children.push(child);
+    },
+    remove() {},
+  }),
 };
 const mod = require("../FastOffice/start");
 mod.initialize();
 mod.onLoadGame();
 key({ key: "F8" });
 raf(100);
+const locale = require("../FastOffice/locale");
+const english = locale();
+assert.equal(locale({ options: { language: "unknown" } }), english);
+const languages = "en fr de cn kr ru tr br es it jp nl hu cz pl id".split(" ");
+const translations = new Set();
+let elapsed = 100;
+for (const language of languages) {
+  game.options = { language };
+  const t = locale(game);
+  translations.add(t);
+  assert(Object.values(t).every(Boolean), language);
+  raf((elapsed += 550));
+  assert(profiler.children[1].textContent.includes(t.frame));
+  assert(profiler.children[5].textContent.includes(t.support));
+  assert(profiler.children[6].textContent.includes(t.original));
+  assert(profiler.children[7].textContent.includes(t.export));
+}
+assert.equal(translations.size, languages.length);
+delete game.options;
 key({ key: "F9" });
-raf(120);
+raf(elapsed + 20);
 mod.onLoadGame();
 key({ key: "F8" });
 key({ key: "F8" });
@@ -307,3 +337,141 @@ assert.throws(
 assert.equal(layer.update, paint);
 off();
 console.log("Graphics tests passed");
+
+// Three releases in one production call. A manager can change the bonus
+// between broadcasts, and training or mood can change during production.
+{
+  const person = {
+    id: "worker",
+    speed: 100,
+    mood: 95,
+    demands: [{ type: "WorkHours" }],
+  };
+  let managerSpeed = 1,
+    checks = 0,
+    bonus = 5;
+  const desk = { employee: person, deskName: "desk" };
+  const helpers = {
+    GetAllEmployees: () => [person],
+    GetDemandInfo() {
+      checks++;
+      return { fulfilled: true, bonus };
+    },
+  };
+  const l = {
+    NumberOfEmployees: 120,
+    _employeeSpeeds: {},
+    $rootScope: { settings: { office: { workstations: [desk] } } },
+    _loadEmployeeSpeeds() {
+      throw Error("Expected indexed path");
+    },
+    _produceAll() {
+      const result = [];
+      for (let i = 0; i < 3; i++) {
+        this._loadEmployeeSpeeds();
+        result.push(this._employeeSpeeds.worker.total);
+        managerSpeed++;
+        person.speed++;
+        person.mood--;
+      }
+      return result;
+    },
+  };
+  const api = install({ Lifecycle: l }, helpers, () => 0, {
+    manager: () => ({ speed: managerSpeed, isAtWork: true }),
+    penalty: (p) => p.mood - 100,
+  });
+  assert.deepEqual(l._produceAll(), [101, 102, 103]);
+  assert.equal(checks, 1);
+  bonus = 10;
+  assert.deepEqual(l._produceAll(), [109, 110, 111]);
+  assert.equal(checks, 2);
+  api.dispose();
+}
+console.log("Production cache tests passed");
+
+// Stats can request several paints in one synchronous production tick.
+{
+  let paints = 0;
+  const overlay = new Overlay();
+  overlay.stage.update = () => {
+    paints++;
+  };
+  const l = {
+    _produceAll() {
+      for (let i = 0; i < 3; i++) overlay.stage.update();
+    },
+  };
+  const api = install(
+    { Lifecycle: l, overlayController: overlay },
+    {},
+    () => clock,
+    { heap: () => heap }
+  );
+  let heap = 8e6;
+  api.profile(true);
+  api.trace.frame(0);
+  l._produceAll();
+  assert.equal(paints, 1);
+  assert.equal(api.simulation.report().counts.mergedPaints, 2);
+  heap -= 1e6;
+  clock += 75;
+  api.trace.frame(0);
+  assert.equal(api.trace.report().slowFrames[0].heapDeltaBytes, -1e6);
+  overlay.stage.tickOnUpdate = true;
+  l._produceAll();
+  assert.equal(paints, 4);
+  api.toggle();
+  overlay.stage.tickOnUpdate = false;
+  l._produceAll();
+  assert.equal(paints, 7);
+  api.dispose();
+}
+
+{
+  let time = 0,
+    ticks = 0,
+    draws = 0;
+  const stage = {
+    canvas: {},
+    x: 0,
+    tickOnUpdate: true,
+    tick() {
+      ticks++;
+    },
+  };
+  const conductor = {
+    itemsStage: stage,
+    tickUpdateItems: true,
+    updateStages(event) {
+      draws++;
+      this.itemsStage.tick(event);
+    },
+  };
+  const event = { type: "tick" };
+  const original = conductor.updateStages;
+  const graphicsApi = install({ Lifecycle: {}, conductor }, {}, () => time, {
+    capped: () => true,
+  });
+  for (let i = 0; i < 60; i++) {
+    time = (i * 1000) / 60;
+    conductor.updateStages(event);
+  }
+  assert.equal(draws, 30);
+  assert.equal(ticks, 60);
+  assert.equal(graphicsApi.render.skipped(), 30);
+  stage.x++;
+  conductor.updateStages(event);
+  conductor.tickUpdateGrid = true;
+  conductor.updateStages(event);
+  conductor.tickUpdateGrid = false;
+  conductor.updateStages();
+  assert.equal(draws, 33);
+  graphicsApi.toggle();
+  conductor.updateStages(event);
+  conductor.updateStages(event);
+  assert.equal(draws, 35);
+  graphicsApi.dispose();
+  assert.equal(conductor.updateStages, original);
+  console.log("Office frame limiter tests passed");
+}

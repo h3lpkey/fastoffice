@@ -2,43 +2,84 @@
 
 // Keep the game's employee order. Managers can read a speed written earlier
 // in this same pass, or one left by the preceding pass.
-function indexedSpeeds(life, helpers, env, memo) {
+function indexedSpeeds(life, helpers, env, memo, pass) {
   const settings = life.$rootScope.settings;
-  const desks = new Map();
-  for (const desk of settings.office.workstations) {
-    if (!desk.employee) continue;
-    const id = desk.employee.id;
-    if (typeof id !== "string") return false;
-    if (!desks.has(id)) desks.set(id, desk);
+  // The game does not reassign desks or edit schedules during _produceAll.
+  // A fresh production call always starts with a cold plan.
+  let plan = pass && pass.speedPlan;
+  if (!plan) {
+    const desks = new Map();
+    for (const desk of settings.office.workstations) {
+      if (!desk.employee) continue;
+      const id = desk.employee.id;
+      if (typeof id !== "string") return false;
+      if (!desks.has(id)) desks.set(id, desk);
+    }
+    const staff = helpers.GetAllEmployees(true);
+    if (staff.some((person) => typeof person.id !== "string")) return false;
+    plan = staff.map((person) => ({ person, desk: desks.get(person.id) }));
+    if (pass) pass.speedPlan = plan;
   }
-  const staff = helpers.GetAllEmployees(true);
-  if (staff.some((person) => typeof person.id !== "string")) return false;
-  for (const person of staff) {
-    const desk = desks.get(person.id);
+  let stable = true;
+  for (const entry of plan) {
+    const { person, desk } = entry;
     const baseSpeed = Math.round(person.speed);
     const moodPenalty = Math.round(env.penalty(person));
     const managerBonus = env.manager(person);
     const ceoBonus =
       settings.ceo && settings.ceo.bonus === "TheManager" ? 10 : 0;
-    let demandBonus = 0;
-    for (const demand of person.demands) {
-      const cache =
-        memo &&
-        (demand.type === "Furniture" || demand.type === "Benefit") &&
-        memo[demand.type];
-      const info =
-        (cache && cache.get(demand.value)) ||
-        helpers.GetDemandInfo(demand, person, desk ? desk.deskName : null);
-      if (info.fulfilled && info.bonus !== undefined) demandBonus += info.bonus;
+    let demandBonus = entry.bonus;
+    if (
+      demandBonus === undefined ||
+      entry.demands !== person.demands ||
+      entry.manager !== person.managerId ||
+      entry.count !== person.demands.length ||
+      entry.deskName !== (desk && desk.deskName)
+    ) {
+      demandBonus = 0;
+      for (const demand of person.demands) {
+        const cache =
+          memo &&
+          (demand.type === "Furniture" || demand.type === "Benefit") &&
+          memo[demand.type];
+        const info =
+          (cache && cache.get(demand.value)) ||
+          helpers.GetDemandInfo(demand, person, desk ? desk.deskName : null);
+        if (info.fulfilled && info.bonus !== undefined)
+          demandBonus += info.bonus;
+      }
+      demandBonus = Math.round(demandBonus);
+      if (pass) {
+        entry.bonus = demandBonus;
+        entry.demands = person.demands;
+        entry.manager = person.managerId;
+        entry.count = person.demands.length;
+        entry.deskName = desk && desk.deskName;
+      }
+    } else pass.reused++;
+    // Read the current manager first, including any earlier writes in this pass.
+    const old = entry.last;
+    if (
+      old &&
+      old === life._employeeSpeeds[person.id] &&
+      old.baseSpeed === baseSpeed &&
+      old.moodPenalty === moodPenalty &&
+      old.ceoBonus === ceoBonus &&
+      old.demandBonus === demandBonus &&
+      old.managerBonus.speed === managerBonus.speed &&
+      old.managerBonus.isAtWork === managerBonus.isAtWork
+    ) {
+      pass.unchangedSpeeds++;
+      continue;
     }
-    demandBonus = Math.round(demandBonus);
+    stable = false;
     const raw =
       baseSpeed +
       (managerBonus.isAtWork ? managerBonus.speed : 0) +
       demandBonus +
       ceoBonus +
       moodPenalty;
-    life._employeeSpeeds[person.id] = {
+    entry.last = life._employeeSpeeds[person.id] = {
       baseSpeed,
       moodPenalty,
       managerBonus,
@@ -47,6 +88,7 @@ function indexedSpeeds(life, helpers, env, memo) {
       total: Math.max(0, Math.min(1500, raw)),
     };
   }
+  if (pass) pass.speedStable = stable;
   return true;
 }
 

@@ -69,6 +69,19 @@ function changed(before, after) {
   return false;
 }
 
+// These roles have no dependency on ticket or contract lookups. Keep cross-desk roles on the full calculation path.
+const localRoles = new Set([
+  "Developer",
+  "LeadDeveloper",
+  "Designer",
+  "SysAdmin",
+  "Marketer",
+  "Researcher",
+  "Manager",
+  "HrManager",
+  "Recruiter",
+  "ChiefExecutiveOfficer",
+]);
 function stats(game, helpers, env, pass) {
   const life = game.Lifecycle,
     root = life.$rootScope,
@@ -76,18 +89,70 @@ function stats(game, helpers, env, pass) {
   const h = life.employeeStatHelpers,
     previous = life.EmployeeStats;
   const scene = env.scene();
+  const time = +settings.date;
+  const desks = settings.office.workstations;
+  const ordered =
+    pass.cursor >= 0 &&
+    pass.cursor < desks.length &&
+    pass.previousRows === previous &&
+    pass.time === time &&
+    pass.desks === desks &&
+    pass.lastCursor >= 0 &&
+    pass.lastCursor < pass.cursor &&
+    pass.schedules === life._employeeSchedules;
   life.EmployeeStats = {};
   life.AnyEmployeesAtWork = life.AnyEmployeesWorking = false;
   life.NumberOfEmployees = 0;
   let redraw = false,
     speeds = false;
-  function visit(desk) {
+  function visit(desk, index) {
     const employee = desk.employee;
     if (!employee) return;
     life.NumberOfEmployees++;
+    const old = previous[employee.id];
+    const role = employee.skill || employee.employeeTypeName;
+    // Tickets, sales and outsourcing can depend on another employee's work.
+    // For local roles outside this interval the runner has not run again.
+    const local =
+      ordered &&
+      (index <= pass.lastCursor || index > pass.cursor) &&
+      localRoles.has(role);
+    const stable =
+      pass.previousRows === previous &&
+      old &&
+      old.employee === employee &&
+      old.workstation === (desk.id == null ? null : desk) &&
+      old.name === employee.name &&
+      old.speed === employee.speed &&
+      old.managerId === employee.managerId &&
+      old.numberOfControlledEmployees ===
+        employee.numberOfControlledEmployees &&
+      old.moodPercentage === Math.floor(employee.mood) &&
+      old.mood === helpers.GetMood(employee);
+    if (local && stable) {
+      life.EmployeeStats[employee.id] = old;
+      if (old.isEmployeeAtWork) {
+        life.AnyEmployeesAtWork = true;
+        if (old.isWorking) life.AnyEmployeesWorking = true;
+        pass.activeRows++;
+      } else pass.offShift++;
+      return;
+    }
     const training = h.isTraining(settings.date, employee);
     const state = h.getEmployeeState(employee, training);
     const present = h.isEmployeeAtWork(settings.date, employee, state);
+    if (
+      !present &&
+      stable &&
+      pass.previousRows === previous &&
+      !old.isEmployeeAtWork &&
+      old.employeeState === state &&
+      old.isTraining === training
+    ) {
+      life.EmployeeStats[employee.id] = old;
+      pass.offShift++;
+      return;
+    }
     const working = h.isWorking(employee, present, training);
     const progress = h.getWorkstationProgress(
       employee,
@@ -118,7 +183,6 @@ function stats(game, helpers, env, pass) {
       numberOfControlledEmployees: employee.numberOfControlledEmployees,
     };
     life.EmployeeStats[employee.id] = row;
-    const old = previous[employee.id];
     if (!old || !desk.id || !changed(old, row)) return;
     if (scene) {
       if (!pass.items || pass.scene !== scene || pass.source !== scene.items) {
@@ -137,11 +201,17 @@ function stats(game, helpers, env, pass) {
         env.updateDesk(item, row);
       }
     }
-    const role = employee.skill || employee.employeeTypeName;
     if (role === "Manager" || role === "HrManager") speeds = true;
   }
-  for (const desk of new Set(settings.office.workstations)) visit(desk);
+  const unique = Array.from(new Set(desks));
+  for (let i = 0; i < unique.length; i++)
+    visit(unique[i], unique.length === desks.length ? i : undefined);
+  pass.lastCursor = pass.cursor;
+  pass.desks = desks;
   for (const employee of settings.unassignedEmployees) visit({ employee });
+  pass.previousRows = life.EmployeeStats;
+  pass.time = time;
+  pass.schedules = life._employeeSchedules;
   if (speeds) life._loadEmployeeSpeeds();
   if (redraw) game.overlayController.stage.update();
   root.enableNextDayButton =

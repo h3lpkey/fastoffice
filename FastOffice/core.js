@@ -6,7 +6,7 @@ const simulation = require("./simulation");
 module.exports = function install(Game, Helpers, now, env = {}) {
   const life = Game.Lifecycle,
     overlay = Game.overlayController;
-  const trace = require("./trace")(now);
+  const trace = require("./trace")(now, env.heap);
   const undo = [],
     samples = Object.create(null);
   let enabled = true,
@@ -51,11 +51,60 @@ module.exports = function install(Game, Helpers, now, env = {}) {
   let pass = null;
   patch(life, "_produceAll", function (fn, args) {
     const previous = pass;
-    pass = enabled ? {} : null;
+    pass = enabled
+      ? {
+          reused: 0,
+          offShift: 0,
+          activeRows: 0,
+          unchangedSpeeds: 0,
+          mergedPaints: 0,
+        }
+      : null;
     try {
       return fn.apply(this, args);
     } finally {
+      if (profiling && pass) {
+        const counts = sim.report().counts;
+        for (const key of ["activeRows", "unchangedSpeeds", "mergedPaints"])
+          counts[key] = (counts[key] || 0) + pass[key];
+        counts.demandBonusesReused =
+          (counts.demandBonusesReused || 0) + pass.reused;
+        counts.offShiftRowsReused =
+          (counts.offShiftRowsReused || 0) + pass.offShift;
+      }
+      const paint = pass && pass.paint;
       pass = previous;
+      if (paint) paint();
+    }
+  });
+  let supportEnabled = true;
+  require("./support")(
+    life,
+    Helpers,
+    env,
+    patch,
+    () => pass,
+    () => enabled && supportEnabled,
+    (key) => {
+      if (profiling) {
+        const counts = sim.report().counts;
+        counts[key] = (counts[key] || 0) + 1;
+      }
+    }
+  );
+  // In 1.24 production visits desks in array order. The release event runs
+  // synchronously before the next desk. Only use this hint for ordered calls.
+  patch(Helpers, "ReleaseSupportTicketByEmployee", function (fn, args) {
+    if (!pass || !args[0] || !life.$rootScope || !life.$rootScope.settings)
+      return fn.apply(this, args);
+    const previous = pass.cursor;
+    pass.cursor = life.$rootScope.settings.office.workstations.findIndex(
+      (d) => d.employee === args[0]
+    );
+    try {
+      return fn.apply(this, args);
+    } finally {
+      pass.cursor = previous;
     }
   });
   patch(life, "_loadEmployeeStats", function (fn, args) {
@@ -71,7 +120,12 @@ module.exports = function install(Game, Helpers, now, env = {}) {
     return office.stats(Game, Helpers, env, pass || {});
   });
   patch(Helpers, "InitializeFloor", function (fn, args) {
-    if (pass) pass.items = null;
+    if (pass) {
+      pass.items = null;
+      pass.speedPlan = null;
+      pass.shared = null;
+      pass.previousRows = null;
+    }
     const scene = env.scene && env.scene();
     const restore = [];
     function temporary(obj, key, label, draw = false) {
@@ -141,7 +195,7 @@ module.exports = function install(Game, Helpers, now, env = {}) {
         env.manager &&
         env.penalty &&
         !args.length &&
-        simulation.indexedSpeeds(life, Helpers, env, memo)
+        simulation.indexedSpeeds(life, Helpers, env, memo, pass)
       )
         return;
       return fn.apply(this, args);
@@ -295,6 +349,11 @@ module.exports = function install(Game, Helpers, now, env = {}) {
     // Let the fade finish and clear the last frame. Do not suppress item ticks.
     let blank = false;
     patch(overlay.stage, "update", function (fn, args) {
+      if (pass && !args.length && this.tickOnUpdate === false) {
+        if (pass.paint) pass.mergedPaints++;
+        else pass.paint = () => this.update();
+        return;
+      }
       const hidden =
         !overlay.enabled && this.alpha === 0 && this.tickOnUpdate === false;
       if (enabled && hidden && blank) return;
@@ -323,7 +382,15 @@ module.exports = function install(Game, Helpers, now, env = {}) {
   measure(Helpers, "RunBackgroundWorker", "workerDispatch");
   measure(life.$rootScope, "$digest", "digest");
   measure(life.$rootScope, "saveGame", "save");
+  const render = require("./graphics").limit(
+    Game.conductor,
+    overlay,
+    patch,
+    now,
+    () => enabled && env.capped && env.capped()
+  );
   function reset() {
+    render.reset();
     trace.reset();
     sim.reset();
     for (const key of Object.keys(samples)) delete samples[key];
@@ -331,6 +398,14 @@ module.exports = function install(Game, Helpers, now, env = {}) {
   return {
     trace,
     simulation: sim,
+    render,
+    get supportEnabled() {
+      return enabled && supportEnabled;
+    },
+    toggleSupport() {
+      supportEnabled = !supportEnabled;
+      reset();
+    },
     add,
     reset,
     get enabled() {

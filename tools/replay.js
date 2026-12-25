@@ -24,6 +24,8 @@ function part(from, until) {
   return src.slice(start, end);
 }
 const code = [
+  part("function PushAsStack", "function CalculateEmploymentDuration"),
+  "const PlaySound=()=>{},Sounds={produce:0}",
   part("class OverlayController", "let _webGlTest"),
   part("var getComparisonString", "function CalculateVolume"),
   part("function GetManagerWorkstation", "function ToggleLoader"),
@@ -38,7 +40,12 @@ const code = [
   "const Database={items,benefits:Benefits}; const Game={controls:{dragging:{active:false}}};",
   "const root={settings:JSON.parse(json)}; root.settings.date=new Date(root.settings.date);",
   'const isodomHelpers={updateWorkstation:(...args)=>envShim(...args)}; let envShim; const GetRootScope=()=>root; let iso=null; const dragAndDrop=null, BuildingNames={Skyscraper:"Skyscraper"}, Language={}, EnglishLanguage={};',
-  "const _={map:(o,f)=>Object.keys(o).map(k=>f(o[k],k)),orderBy:(a,keys)=>a.sort((x,y)=>{for(const k of keys)if(x[k]!==y[k])return x[k]<y[k]?-1:1;return 0}),flatMap:(a,f)=>a.flatMap(f),union:(a,b)=>Array.from(new Set(a.concat(b))),sum:a=>a.reduce((x,y)=>x+y,0),clamp:(x,l,h)=>Math.max(l,Math.min(x,h))};",
+  "(" +
+    part(
+      "function(){function e(e,t){return e.set(t[0],t[1]),e}",
+      "}.call(this),function(e,t)"
+    ) +
+    "}).call(this)",
   "Game.Lifecycle=new Lifecycle(); ({env:{scene:()=>iso,updateDesk:()=>{},components:Components,levels:Enums.EmployeeLevels,runners:EmployeeRunners,manager:GetManagerBonus,penalty:GetMoodPenalty},items,Game,Helpers,root,OverlayController,setup:(x,cb)=>{iso=x;envShim=cb}})",
 ].join(";\n");
 const create = () =>
@@ -225,15 +232,44 @@ if (!process.env.FAST_CHECK) {
 api.dispose();
 
 // Isolate off-shift production, including the synchronous workstation listener.
-function production(mode) {
+function production(mode, mixed = false) {
   const { env, Game, Helpers, root } = create();
   const l = Game.Lifecycle;
+  if (mixed) {
+    root.activeBuilding = { type: "Office" };
+    // Keep existing jobs running without triggering audio or notification APIs.
+    for (const w of root.settings.office.workstations) {
+      const p = w.employee;
+      if (
+        !p ||
+        ![
+          "Developer",
+          "LeadDeveloper",
+          "SysAdmin",
+          "Designer",
+          "Manager",
+          "HrManager",
+        ].includes(p.employeeTypeName)
+      )
+        continue;
+      l._employeeSchedules[p.id] = {
+        daysOff: [],
+        trainingDays: [],
+        start: { toDate: () => new Date(0) },
+        end: { toDate: () => new Date(9e12) },
+      };
+      if (p.task) p.task.totalMinutes = 1e9;
+    }
+  }
   l._loadEmployeeStats();
   l._loadEmployeeSpeeds();
   const events = [];
   root.$broadcast = () => {
     l._loadEmployeeStats();
     l._loadEmployeeSpeeds();
+  };
+
+  const observeRelease = () => {
     events.push(
       require("crypto")
         .createHash("sha256")
@@ -256,6 +292,11 @@ function production(mode) {
   const mod = install(Game, Helpers, () => performance.now(), env);
   if (!mode) mod.toggle();
 
+  const releaseTicket = Helpers.ReleaseSupportTicketByEmployee;
+  Helpers.ReleaseSupportTicketByEmployee = (...args) => {
+    releaseTicket(...args);
+    observeRelease();
+  };
   mod.profile(true);
   for (let i = 0; i < 3; i++) {
     l._produceAll();
@@ -275,6 +316,14 @@ const base = production(0),
   normal = production(1);
 assert(base.result === normal.result, "Default production mismatch");
 console.log("production", normal.counts);
+if (normal.counts.emptyRelease) {
+  const mixed = production(1, true);
+  assert(
+    mixed.result === production(0, true).result,
+    "Mixed shift event mismatch"
+  );
+  console.log("active rows reused", mixed.counts.activeRows);
+}
 
 // Real floor builder, positioning and zoom. Mock display objects and canvas.
 // Model the synchronous placement notification raised for every seated worker.
@@ -407,5 +456,116 @@ for (const level of new Set(grid.map((item) => item.floor))) {
     process.env.FAST_CHECK
       ? [reference.ms, optimized.ms]
       : compare((mode) => depths(mode).ms, 4, 20)
+  );
+}
+
+// Exercise the actual 1.24 assignment, completion, release and stock handlers
+// against deterministic shifts. Use synthetic products to keep the replay
+// independent of whether this save already has an active support team.
+function shifts(mode) {
+  const { env, Game, root, Helpers } = create(),
+    l = Game.Lifecycle;
+  const product = {
+    id: "test",
+    tickets: [],
+    supportTeams: [{ id: "team", low: true, medium: true, high: false }],
+    ticketResolveTimes: [],
+    resolvedTickets: 0,
+  };
+  root.settings.products = [product];
+  root.settings.progress.products.test = 10000;
+  const agents = ["a", "b", "c"].map((id) => ({
+    id,
+    employeeTypeName: "Supporter",
+    supportTeamId: "team",
+    level: "Beginner",
+    mood: 90,
+    task: { ticketId: null, state: "Stalled" },
+  }));
+  let inventoryEvents = 0,
+    releaseEvents = 0;
+  root.$broadcast = (name) => {
+    if (name === "InventoryChange") inventoryEvents++;
+    else if (name === "EmployeeChange") releaseEvents++;
+  };
+  root.daysPlayed = 1;
+  root.settings.inventory = { stats: {}, raw: 5 };
+  let tick = 0;
+  const snapshots = [];
+  l._produceAll = () => {
+    if (!tick) {
+      for (const role of [
+        "Designer",
+        "Developer",
+        "LeadDeveloper",
+        "SysAdmin",
+        "Marketer",
+      ]) {
+        const employee = {
+          id: "test-" + role,
+          queue: [{ component: { requirements: { raw: 1 } } }],
+          employeeTypeName: role,
+        };
+        env.runners.Completed[role](root, employee, {
+          component: { name: "sample" },
+        });
+      }
+    }
+    for (const t of product.tickets) t.ageInHours++;
+    if (tick % 3 === 0)
+      for (const complexity of ["Low", "High", "Medium"]) {
+        product.tickets.push({
+          id: tick + "-" + complexity,
+          ageInHours: 0,
+          employeeId: null,
+          complexity,
+        });
+      }
+    for (const [i, p] of agents.entries()) {
+      const row = l.EmployeeStats[p.id];
+      row.isEmployeeAtWork = (tick + i * 6) % 24 < 12;
+      row.employeeState =
+        tick === 9 ? "Sick" : tick === 31 ? "SentHome" : "Working";
+      p.isTraining = tick === 8;
+      if (!row.isEmployeeAtWork) {
+        Helpers.ReleaseSupportTicketByEmployee(p);
+        continue;
+      }
+      if (!p.task.ticketId)
+        Helpers.TakeNextSupportTicket(p, tick === 0 ? "0-Low" : undefined);
+      if (p.task.ticketId && !p.isTraining && row.employeeState === "Working") {
+        p.task.completedMinutes += 60;
+        if (p.task.completedMinutes >= p.task.totalMinutes)
+          env.runners.Completed.Supporter(root, p, p.task);
+      }
+    }
+    snapshots.push(JSON.stringify([agents, product, root.settings.inventory]));
+  };
+  for (const p of agents) l.EmployeeStats[p.id] = { employee: p };
+  const mod = mode
+    ? install(Game, Helpers, () => performance.now(), env)
+    : null;
+  if (mode === 2) mod.toggleSupport();
+  if (mod) mod.profile(true);
+  for (; tick < 72; tick++) l._produceAll();
+  assert.equal(root.settings.inventory.raw, 0);
+  assert(product.resolvedTickets > 0);
+  if (mod) mod.dispose();
+  return { snapshots, inventoryEvents, releaseEvents };
+}
+if (process.env.SHIFT_CHECK) {
+  const original = shifts(false),
+    optimized = shifts(true);
+  assert(
+    original.snapshots.every((v, i) => v === optimized.snapshots[i]),
+    "Shift mismatch"
+  );
+  assert.deepEqual(shifts(2), original);
+  assert.equal(original.inventoryEvents, 15);
+  assert.equal(optimized.inventoryEvents, 10);
+  console.log(
+    "72 hourly steps matched, inventory events",
+    original.inventoryEvents,
+    optimized.inventoryEvents
   );
 }
